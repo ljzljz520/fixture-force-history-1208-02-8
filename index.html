@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>夹具力值回看 · 按原号追踪更名</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2 12h3l2.5-7 4 14L14 12h8' fill='none' stroke='%234ea1ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path d="M2 12h3l2.5-7 4 14L14 12h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <div>
+        <h1>夹具力值仪表回看页</h1>
+        <p class="brand-sub">按夹具原号追踪 · 更名前后同一曲线 · 同名夹具分别点选</p>
+      </div>
+    </div>
+    <div class="status-chips">
+      <span class="chip" id="chip-points">力值笔 <b>–</b></span>
+      <span class="chip" id="chip-fixtures">原号 <b>–</b></span>
+      <span class="chip chip-ok" id="selftest-badge" title="切位一致性扫描结果">自检 <b>运行中…</b></span>
+      <span class="chip chip-perf" id="perf-badge" title="P95 回看延迟验收线 95ms">P95 <b>–</b></span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <!-- 左：图表 + 时间轴 + 核验 -->
+    <section class="stage">
+      <section class="card chart-card">
+        <div class="card-head">
+          <h2>力值带曲线 <span class="muted">（横轴时间 · 纵轴力值 · 淡色走廊为力值带）</span></h2>
+          <div class="chart-tools">
+            <label class="toggle"><input type="checkbox" id="toggle-bands" checked /> 力值带</label>
+            <label class="toggle"><input type="checkbox" id="toggle-markers" checked /> 更名标记</label>
+            <button class="btn ghost" id="btn-clear-pin">取消点选</button>
+          </div>
+        </div>
+        <div class="chart-wrap" id="chart-wrap">
+          <canvas id="chart" aria-label="夹具力值曲线图，可拖动定位时间轴"></canvas>
+          <div class="chart-tooltip hidden" id="chart-tooltip"></div>
+          <div class="chart-hint" id="chart-hint">在图上按住拖动可定位时间；悬停核对该时刻各夹具最近点，点击点选夹具</div>
+        </div>
+      </section>
+
+      <section class="card timeline-card">
+        <div class="transport">
+          <button class="btn primary" id="btn-play" aria-pressed="false">▶ 播放</button>
+          <select id="speed" class="select" aria-label="播放倍速">
+            <option value="1">1×</option>
+            <option value="4" selected>4×</option>
+            <option value="16">16×</option>
+            <option value="60">60×</option>
+          </select>
+          <div class="clock" id="clock" aria-live="off">00:00.0 / 03:00.0</div>
+          <div class="transport-spacer"></div>
+          <div class="step-group" role="group" aria-label="逐点与更名跳转">
+            <button class="btn" id="btn-prev-point" title="所选夹具的上一个力值点（←）">‹ 上一点</button>
+            <button class="btn" id="btn-next-point" title="所选夹具的下一个力值点（→）">下一点 ›</button>
+            <button class="btn" id="btn-prev-rename" title="跳到上一个更名边界之前">« 更名前</button>
+            <button class="btn" id="btn-next-rename" title="跳到下一个更名边界当刻">更名后 »</button>
+          </div>
+        </div>
+        <div class="timeline" id="timeline" tabindex="0" role="slider"
+             aria-label="回看时间轴，拖动或方向键定位" aria-valuemin="0" aria-valuemax="180000" aria-valuenow="0">
+          <div class="tl-renames" id="tl-renames"></div>
+          <div class="tl-rail"></div>
+          <div class="tl-fill" id="tl-fill"></div>
+          <div class="tl-cursor" id="tl-cursor"><span class="tl-handle"></span></div>
+        </div>
+        <div class="tl-scale" id="tl-scale"></div>
+        <p class="timeline-help">拖动游标可在更名前后反复核对；<b>←/→</b> 移动 0.5 s，<b>Shift+←/→</b> 移动 5 s，<b>Home/End</b> 到两端。更名刻度颜色对应夹具。</p>
+      </section>
+
+      <section class="card verify-card">
+        <div class="card-head">
+          <h2>切位一致性自检</h2>
+          <button class="btn" id="btn-sweep">重新扫描</button>
+        </div>
+        <p class="card-desc">
+          用同一组示例力值带，把「更名字段」依次切在每个可能的时间槽位置（含带首、带尾）。
+          每个切位分别走<b>完整输入一次性建库</b>与<b>切流到达（前批 → 更名字段 → 后批）</b>两条路径，
+          断言 <b>点数</b> 与 <b>别名生效列表</b> 完全相等，并与独立直解参考比对。
+        </p>
+        <div id="sweep-summary" class="sweep-summary" aria-live="polite">正在运行切位扫描…</div>
+        <details class="sweep-details" id="sweep-details">
+          <summary>查看每个切位明细（<span id="sweep-detail-count">0</span> 个位置）</summary>
+          <div class="sweep-table-wrap">
+            <table class="sweep-table" id="sweep-table">
+              <thead>
+                <tr><th>切位 k</th><th>切点时间</th><th>旧名点</th><th>新名点</th><th>点数</th><th>别名列表</th><th>独立参考</th><th></th></tr>
+              </thead>
+              <tbody id="sweep-tbody"></tbody>
+            </table>
+          </div>
+        </details>
+        <div class="bench-row">
+          <button class="btn primary" id="btn-bench">运行 P95 回看基准（480,000 笔）</button>
+          <div class="bench-result" id="bench-result">尚未在本页运行；权威四核 Worker 基准可执行 <code>npm run bench</code>。</div>
+        </div>
+        <div class="node-bench" id="node-bench" hidden></div>
+      </section>
+    </section>
+
+    <!-- 右：夹具清单 / 逐点核对 / 更名时间线 -->
+    <aside class="sidebar">
+      <section class="card fixtures-card">
+        <div class="card-head"><h2>夹具清单</h2><span class="muted">按原号唯一追踪</span></div>
+        <div class="fixture-list" id="fixture-list"></div>
+        <div class="same-name-note" id="same-name-note"></div>
+      </section>
+
+      <section class="card inspector-card">
+        <div class="card-head"><h2>当前时刻 · 逐点核对</h2></div>
+        <div class="cursor-line">
+          <span class="cursor-time" id="cursor-time">T = 00:00.0</span>
+          <span class="cursor-range" id="cursor-range">数据域 00:00.0 – 03:00.0</span>
+        </div>
+        <div class="point-table" id="point-table" role="table" aria-label="光标时刻各夹具最近力值点"></div>
+        <div class="pinned-detail" id="pinned-detail" hidden></div>
+      </section>
+
+      <section class="card alias-card">
+        <div class="card-head"><h2>更名时间线</h2><span class="muted" id="alias-selected">–</span></div>
+        <div class="alias-list" id="alias-list"></div>
+        <p class="card-desc">点击更名条目可跳到该边界；「前」定位到更名前 1 ms 看旧标签，「后」定位到生效当刻看新标签。</p>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <span>曲线键 = 夹具原号（不可变）；名称是带生效时间的别名。更名只改标签与标记，不拆曲线；同名夹具靠原号与颜色分别点选。</span>
+    <span class="footer-meta">引擎与核验零依赖 · <code>npm test</code> 切位核验 · <code>npm run bench</code> 四核 P95 基准</span>
+  </footer>
+
+  <script src="src/engine.js"></script>
+  <script src="src/demo-data.js"></script>
+  <script src="src/chart.js"></script>
+  <script src="src/app.js"></script>
+</body>
+</html>

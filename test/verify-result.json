@@ -1,0 +1,59 @@
+{
+  "generatedAt": "2026-12-08T22:10:19.520Z",
+  "summary": {
+    "passed": 13,
+    "failed": 0
+  },
+  "sweep": {
+    "verifySlots": 120,
+    "gapPositions": 121,
+    "gapAllPassed": true,
+    "samplePositions": 121,
+    "sampleAllPassed": true,
+    "bigBandPositions": 241,
+    "bigBandAllPassed": true
+  },
+  "invariants": {
+    "demoPoints": 18000,
+    "curveCount": 5,
+    "sameNamePairs": [
+      {
+        "name": "共用车A",
+        "origIds": [
+          "FJ-0101",
+          "FJ-0102"
+        ],
+        "atT": 170000
+      },
+      {
+        "name": "备用夹具",
+        "origIds": [
+          "FJ-0104",
+          "FJ-0105"
+        ],
+        "atT": 100000
+      }
+    ],
+    "chunkedSeeds": [
+      1,
+      42,
+      20261208
+    ],
+    "shardedLanes": 4
+  },
+  "seekBenchDemo": {
+    "iters": 800,
+    "probes": 800,
+    "batchSize": 1,
+    "p50": 0.006375000000048203,
+    "p95": 0.012210099999987276,
+    "p99": 0.030882329999914148,
+    "max": 0.3661250000000109,
+    "mean": 0.007970332499998562,
+    "thresholdMs": 95,
+    "pass": true,
+    "oldIntervals": 5,
+    "sampledOld": 708
+  },
+  "failures": []
+}
