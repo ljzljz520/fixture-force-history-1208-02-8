@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-08T22:10:19.520Z",
+  "generatedAt": "2026-12-09T04:05:35.976Z",
   "summary": {
-    "passed": 13,
+    "passed": 19,
     "failed": 0
   },
   "sweep": {
@@ -45,15 +45,28 @@
     "iters": 800,
     "probes": 800,
     "batchSize": 1,
-    "p50": 0.006375000000048203,
-    "p95": 0.012210099999987276,
-    "p99": 0.030882329999914148,
-    "max": 0.3661250000000109,
-    "mean": 0.007970332499998562,
+    "p50": 0.00533300000000736,
+    "p95": 0.008754150000018508,
+    "p99": 0.01466600999997695,
+    "max": 0.06704200000001492,
+    "mean": 0.005565630000000041,
     "thresholdMs": 95,
     "pass": true,
     "oldIntervals": 5,
     "sampledOld": 708
+  },
+  "trace": {
+    "specimens": 48,
+    "withinTolerance": 48,
+    "replayable": 48,
+    "maxAbsDeltaN": 0.079892,
+    "toleranceN": 0.1,
+    "buildElapsedMs": 5.02,
+    "buildMaxMs": 3000,
+    "allPassed": true,
+    "renameDeclarations": 13,
+    "fixtures": 12,
+    "stopPoints": 26
   },
   "failures": []
 }

@@ -4,20 +4,24 @@
  *  - 页面初始化、切位扫描面板 97 位全过；
  *  - 时间轴/图表拖动跨过更名边界，标签在旧名/新名间切换；
  *  - 两件同名夹具分别点选、逐点核对、图表点选钉点；
+ *  - 拉伸试验样品追溯卡：48 张整批公差/复看、曲线点选断裂点、
+ *    改名后旧卡仍回到原试样断裂瞬间、签发、13 份更名声明首尾停/续；
  *  - 页内 48 万笔 P95 基准与 Node 四核结果面板；
  *  - 浏览器内 “seekTo + DOM 更新 + Canvas 重绘” 全路径 P95 < 95ms；
- *  - file:// 直开同样可用；产出截图与 /tmp/browser-check.json。
+ *  - file:// 直开同样可用；产出截图、/tmp/browser-check.json 与 test/browser-check-result.json。
  *
  * 运行（需要先 npm install --no-save playwright 并 npx playwright install chromium，
- * 以及本机缺失的 Chromium 系统库通过 LD_LIBRARY_PATH 注入）：
- *   LD_LIBRARY_PATH=/tmp/pw-root/usr/lib/aarch64-linux-gnu node scripts/browser-check.js
+ * 以及本机缺失的 Chromium 系统库通过 LD_LIBRARY_PATH 注入；库路径自动探测 /tmp/pw-deps 等）：
+ *   PW_LIB_DIRS=/tmp/pw-deps/root/usr/lib/aarch64-linux-gnu node scripts/browser-check.js
  */
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { chromium } = require('playwright');
 
-const SHELL = '/home/node/.cache/ms-playwright/chromium_headless_shell-1148/chrome-linux/headless_shell';
+const SHELL = process.env.PW_SHELL ||
+  '/home/node/.cache/ms-playwright/chromium_headless_shell-1148/chrome-linux/headless_shell';
 const BASE = process.env.BASE_URL || 'http://localhost:8123/';
 const SHOT_DIR = '/tmp';
 const results = { checks: [], consoleErrors: [], browserLatency: null, pageBench: null };
@@ -180,6 +184,93 @@ async function runHttpChecks(browser) {
     nextRename.t === 120000 && nextRename.name === '终检共用台' &&
     await page.evaluate(() => window.__review.store.curves.get('FJ-0103').n === 3600), nextRename);
 
+  // ---- 拉伸试验 · 样品追溯卡 ----
+  await page.waitForFunction(() => window.__traceBatch, null, { timeout: 20000 });
+  const traceBoot = await page.evaluate(() => window.__traceBatch);
+  const traceUi = await page.evaluate(() => ({
+    rows: document.querySelectorAll('#trace-tbody tr').length,
+    options: document.getElementById('trace-specimen').options.length,
+    chip: document.getElementById('chip-trace').textContent.replace(/\s+/g, ' ').trim(),
+    cardText: document.getElementById('trace-card-view').textContent.replace(/\s+/g, ' ').trim()
+  }));
+  check('追溯卡：整批 48 张全部在 0.1 N 公差内且可复看，建卡+复看 < 3 s',
+    traceBoot.pass && traceBoot.cardCount === 48 && traceBoot.withinCount === 48 &&
+    traceBoot.replayCount === 48 && traceBoot.maxAbsDeltaN <= 0.1 && traceBoot.elapsedMs < 3000,
+    traceBoot);
+  check('追溯卡面板：明细 48 行、试样下拉 48 项、顶栏 48 张、卡面含实物批号与断裂力',
+    traceUi.rows === 48 && traceUi.options === 48 && /48/.test(traceUi.chip) &&
+    /BATCH-2026-12-A/.test(traceUi.cardText) && /N/.test(traceUi.cardText), traceUi);
+
+  // 曲线点选断裂点：点击窗口内中点后，卡片断裂力必须等于该点力值
+  const pickTarget = await page.evaluate(() => {
+    const R = window.__trace;
+    const s = R.batch.specimens[R.state.specimenIndex];
+    const band = R.batch.bands[s.fixtureOrigId];
+    const idx = R.store.nearestIndex(s.fixtureOrigId, (s.fromMs + s.toMs) / 2);
+    const g = R.chart._geom;
+    const r = document.getElementById('trace-chart').getBoundingClientRect();
+    return { x: r.left + g.x(band.t[idx]), y: r.top + g.y(band.f[idx]), idx };
+  });
+  await page.mouse.click(pickTarget.x, pickTarget.y);
+  await page.waitForTimeout(150);
+  const picked = await page.evaluate(() => {
+    const c = window.__traceCard;
+    const band = window.__trace.batch.bands[c.fixtureOrigId];
+    return { idx: c.fracture.index, f: c.fracture.forceN, atIdx: band.f[c.fracture.index],
+      label: c.fracture.labelAtFracture, delta: c.deltaN, within: c.withinTolerance };
+  });
+  check('力值曲线选取断裂点：卡片断裂力同步为该点力值，偏差按该点与封签值重算并如实标注是否超差',
+    picked.idx === pickTarget.idx && Math.abs(picked.f - picked.atIdx) < 1e-9 &&
+    picked.label === '拉伸夹具T01' && picked.within === (Math.abs(picked.delta) <= 0.1) &&
+    picked.delta < 0, // 窗口中点不是断裂峰，偏差必然为负
+    { pickTarget, picked });
+
+  // 窗口外点击被拒绝，卡片不变
+  const outsidePt = await page.evaluate(() => {
+    const R = window.__trace;
+    const s = R.batch.specimens[R.state.specimenIndex];
+    const g = R.chart._geom;
+    const r = document.getElementById('trace-chart').getBoundingClientRect();
+    return { x: r.left + g.x(Math.min(179900, s.toMs + 6000)), y: r.top + 80 };
+  });
+  await page.mouse.click(outsidePt.x, outsidePt.y);
+  await page.waitForTimeout(150);
+  const afterOutside = await page.evaluate(() => ({
+    idx: window.__traceCard.fracture.index,
+    hint: document.getElementById('trace-pick-hint').textContent.trim()
+  }));
+  check('窗口外点击被拒绝，断裂点与卡片保持不变并提示窗口范围',
+    afterOutside.idx === picked.idx && /不在当前试样窗口/.test(afterOutside.hint), afterOutside);
+
+  // 改名后：更名后试样的卡用新名；打开旧卡仍是断裂当时的旧名与原断裂瞬间
+  await page.selectOption('#trace-specimen', '30');
+  await page.waitForTimeout(200);
+  const afterCard = await page.evaluate(() => ({
+    id: window.__traceCard.specimenId, label: window.__traceCard.fracture.labelAtFracture, t: window.__traceCard.fracture.tMs
+  }));
+  await page.evaluate(() => window.__trace.openCard('BATCH-2026-12-A/01'));
+  await page.waitForTimeout(200);
+  const oldCard = await page.evaluate(() => ({
+    id: window.__traceCard.specimenId, label: window.__traceCard.fracture.labelAtFracture,
+    t: window.__traceCard.fracture.tMs, idx: window.__traceCard.fracture.index,
+    sel: document.getElementById('trace-specimen').value
+  }));
+  check('夹具改名转给下一批：更名后试样的卡为新名，打开旧卡仍回到原试样断裂瞬间与旧名',
+    afterCard.label === '终检共用台' && afterCard.t >= 100000 &&
+    oldCard.label === '拉伸夹具T01' && oldCard.t === 27750 && oldCard.idx === 555 && oldCard.id === 'BATCH-2026-12-A/01' && oldCard.sel === '0',
+    { afterCard, oldCard });
+
+  // 签发：卡面盖章为已签发；11 份更名声明首尾停/续自检全部一致
+  await page.click('#btn-issue');
+  await page.waitForTimeout(200);
+  const issueStamp = await page.textContent('.tc-stamp');
+  await page.click('#btn-trace-bytes');
+  await page.waitForFunction(() => window.__traceByteTest, null, { timeout: 10000 });
+  const byteTest = await page.evaluate(() => window.__traceByteTest);
+  check('签发卡盖章为已签发；13 份更名声明首尾停/续（26 停点）全部与连续解码一致',
+    /已签发/.test(issueStamp) && byteTest.pass && byteTest.stops === 26 && byteTest.renames === 13 && byteTest.fails === 0,
+    { issueStamp, byteTest });
+
   // 页内 P95 基准按钮（引擎 48 万笔 + 本页真实 UI 全路径）
   await page.click('#btn-bench');
   await page.waitForFunction(() => window.__reviewBench && window.__reviewBench.pass === true, null, { timeout: 60000 });
@@ -245,12 +336,16 @@ async function runFileChecks(browser) {
 }
 
 async function main() {
-  const libDirs = ['/tmp/pw-root/usr/lib/aarch64-linux-gnu', '/tmp/pw-root/lib/aarch64-linux-gnu']
-    .filter((d) => fs.existsSync(d));
+  const libDirs = (process.env.PW_LIB_DIRS || [
+    '/tmp/pw-root/usr/lib/aarch64-linux-gnu',
+    '/tmp/pw-root/lib/aarch64-linux-gnu',
+    '/tmp/pw-deps/root/usr/lib/aarch64-linux-gnu',
+    '/tmp/pw-deps/root/lib/aarch64-linux-gnu'
+  ].join(':')).split(':').filter((d) => d && fs.existsSync(d));
   const injected = libDirs.join(':');
   process.env.LD_LIBRARY_PATH = [injected, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
   const browser = await chromium.launch({
-    executablePath: SHELL,
+    ...(fs.existsSync(SHELL) ? { executablePath: SHELL } : {}),
     headless: true,
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--force-color-profile=srgb']
   });
@@ -261,6 +356,7 @@ async function main() {
     await browser.close();
   }
   fs.writeFileSync('/tmp/browser-check.json', JSON.stringify(results, null, 2));
+  fs.writeFileSync(path.join(__dirname, '..', 'test', 'browser-check-result.json'), JSON.stringify(results, null, 2));
   const failed = results.checks.filter((c) => !c.pass);
   console.log('\n浏览器核验：' + (results.checks.length - failed.length) + '/' + results.checks.length + ' 通过');
   if (results.consoleErrors.length) {

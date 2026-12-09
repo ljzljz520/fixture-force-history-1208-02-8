@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-08T22:10:22.837Z",
+  "generatedAt": "2026-12-09T04:04:24.465Z",
   "host": {
     "node": "v22.23.4",
     "platform": "linux",
@@ -13,32 +13,32 @@
       {
         "lane": 0,
         "records": 168000,
-        "ingestMs": 33.55,
-        "ratePerSec": 5008161
+        "ingestMs": 20.35,
+        "ratePerSec": 8255714
       },
       {
         "lane": 1,
         "records": 159000,
-        "ingestMs": 64.29,
-        "ratePerSec": 2473292
+        "ingestMs": 17.11,
+        "ratePerSec": 9292087
       },
       {
         "lane": 2,
         "records": 78000,
-        "ingestMs": 47.41,
-        "ratePerSec": 1645292
+        "ingestMs": 9.03,
+        "ratePerSec": 8639947
       },
       {
         "lane": 3,
         "records": 75000,
-        "ingestMs": 19.59,
-        "ratePerSec": 3828370
+        "ingestMs": 10.61,
+        "ratePerSec": 7065612
       }
     ],
-    "parallelComputeMs": 64.29,
-    "wallIncludingSpawnMs": 128.14,
-    "aggregateRatePerSec": 7466541,
-    "wallRatePerSec": 3745868,
+    "parallelComputeMs": 20.35,
+    "wallIncludingSpawnMs": 65.33,
+    "aggregateRatePerSec": 23587756,
+    "wallRatePerSec": 7347782,
     "keepsUpTarget": true
   },
   "seek": {
@@ -47,11 +47,11 @@
     "oldNameRatio": 0.85,
     "sampledOldNameHits": 2535,
     "oldNameIntervals": 7,
-    "p50Ms": 0.0058,
-    "p95Ms": 0.0186,
-    "p99Ms": 0.0451,
-    "maxMs": 1.306,
-    "meanMs": 0.0085,
+    "p50Ms": 0.0065,
+    "p95Ms": 0.014,
+    "p99Ms": 0.0218,
+    "maxMs": 0.156,
+    "meanMs": 0.008,
     "thresholdMs": 95,
     "pass": true
   },

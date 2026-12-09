@@ -2,12 +2,13 @@
   "name": "fixture-force-review",
   "version": "1.0.0",
   "private": true,
-  "description": "按夹具原号追踪力值的仪表回看页：更名不拆曲线、同名夹具按原号分别点选、切位一致性与 P95 回看性能核验",
+  "description": "按夹具原号追踪力值的仪表回看页，并签发拉伸试验样品追溯卡：更名不拆曲线、同名夹具按原号分别点选、旧卡仍回到原试样断裂瞬间、切位一致性与 P95 回看性能核验",
   "scripts": {
     "serve": "node scripts/serve.js",
     "test": "node test/verify.js",
     "bench": "node bench/seek-bench.js",
-    "check": "node test/verify.js && node bench/seek-bench.js"
+    "check": "node test/verify.js && node bench/seek-bench.js",
+    "browser-check": "node scripts/browser-check.js"
   },
   "engines": {
     "node": ">=18"

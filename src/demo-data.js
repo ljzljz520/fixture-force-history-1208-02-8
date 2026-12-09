@@ -168,6 +168,142 @@
     return { store, buildMs: t1 - t0, points: store.totalPoints(), config };
   }
 
+  /* ---------------- 48 个拉伸试样 · 13 份更名声明 · 12 件夹具 ----------------
+   * 每件夹具 = 一个拉伸试样位 (FJ-T01 … FJ-T12)，每件 4 个试样（共 48 张卡）。
+   * 12 件夹具各在 01:40 更名一次；FJ-T01 在 02:20 再更名一次，共 13 份声明，
+   * 用于验证“旧卡仍打开原试样的断裂瞬间”与首尾停/续。
+   * 封签值 = 断裂力 + 有界偏差（±0.08 N 内），供卡片与封签值比对。
+   */
+  const TRACE_BATCH = {
+    testCount: 48,
+    fixturesPerRename: 3,
+    renameFields: 13,
+    renameAtMs: 100000,
+    secondRenameAtMs: 140000
+  };
+
+  const TRACE_RENAME_NAMES = ['共用车A', '终检B组', '终检共用台', '备用夹具', '重载共用A'];
+  const TRACE_BATCH_LABEL = 'BATCH-2026-12-A';
+
+  function traceFixtureSpecs() {
+    const specs = [];
+    for (let i = 1; i <= 12; i++) {
+      const k = i - 1;
+      const origId = 'FJ-T' + String(i).padStart(2, '0');
+      const mean = 760 + k * 14;
+      specs.push({
+        origId,
+        initialName: '拉伸夹具T' + String(i).padStart(2, '0'),
+        color: ['#5b9dff', '#ffb454', '#46d1a3', '#c792ea', '#ff6b81', '#7ee787', '#67c7d6'][k % 7],
+        seed: 4201 + k * 17,
+        mean,
+        amp: Math.round(mean * 0.28),
+        periodSlots: 61 + (k % 7) * 4,
+        phaseSlots: (k * 11) % 47,
+        noise: 14 + (k % 5) * 2,
+        bandPct: 0.02
+      });
+    }
+    return specs;
+  }
+
+  /**
+   * 生成拉伸批次测试台：12 件夹具 × 4 试样 = 48 个试样窗口；
+   * 每件夹具独立 03:00 力值曲线，每个试样在窗口内有一个确定的断裂峰。
+   * 返回 fixtures / bands / records / renames（13 份声明）/ specimens（48 张卡源）。
+   */
+  function buildTraceBatch(opts) {
+    const o = opts || {};
+    const durationMs = o.durationMs || 180000;
+    const dtMs = o.dtMs || 50;
+    const slots = Math.round(durationMs / dtMs);
+    const fixtures = traceFixtureSpecs();
+    const bands = {};
+    const records = [];
+
+    for (const fx of fixtures) {
+      bands[fx.origId] = E.buildBandValues(fx, slots, dtMs);
+    }
+
+    const renameAt = o.renameAtMs || TRACE_BATCH.renameAtMs;
+    const secondAt = o.secondRenameAtMs || TRACE_BATCH.secondRenameAtMs;
+    // 12 件各更名一次，FJ-T01 再更名一次 = 13 份声明
+    const renames = fixtures.map((fx, k) => ({
+      origId: fx.origId,
+      at: renameAt,
+      name: TRACE_RENAME_NAMES[k % TRACE_RENAME_NAMES.length]
+    }));
+    renames.push({ origId: 'FJ-T01', at: secondAt, name: '终检共用台' });
+    for (const fx of fixtures) for (let i = 0; i < slots; i++) {
+      records.push({ t: bands[fx.origId].t[i], o: fx.origId, f: bands[fx.origId].f[i] });
+    }
+
+    // 48 个试样窗口：每件夹具 4 个等长窗口；断裂峰落在窗口内
+    const perFixture = 4;
+    const winMs = Math.floor(durationMs / perFixture);
+    const specimens = [];
+    const rnd = E.mulberry32(o.sealedSeed || 20261209);
+    const label = o.batchLabel || TRACE_BATCH_LABEL;
+    for (let k = 0; k < fixtures.length; k++) {
+      const fx = fixtures[k];
+      for (let j = 0; j < perFixture; j++) {
+        const fromMs = j * winMs;
+        const toMs = (j + 1) * winMs - dtMs;
+        const num = k * perFixture + j + 1;
+        const specimenId = label + '/' + String(num).padStart(2, '0');
+        const peak = E.detectFracture({ t: bands[fx.origId].t, f: bands[fx.origId].f, n: slots }, fromMs, toMs);
+        // 封签值：断裂力 + 有界偏差（±0.08 N，落在 0.1 N 公差内）
+        const offset = ((rnd() * 2 - 1) * 0.08);
+        specimens.push({
+          specimenId,
+          batchNo: label,
+          fixtureOrigId: fx.origId,
+          fromMs,
+          toMs,
+          sealedForceN: peak.forceN + offset
+        });
+      }
+    }
+
+    return {
+      fixtures,
+      bands,
+      records,
+      renames,
+      specimens,
+      slots,
+      dtMs,
+      durationMs,
+      renameAtMs: renameAt,
+      secondRenameAtMs: secondAt,
+      first: specimens[0],
+      last: specimens[specimens.length - 1]
+    };
+  }
+
+  /** 把 13 份更名声明编成带行协议的 UTF-8 字节流（首尾各插若干力值行便于停/续验证） */
+  function renameDeclarationLines(renames) {
+    return renames.map((r) => 'R|' + r.origId + '|' + r.at + '|' + r.name + '\n');
+  }
+
+  /** 生成完整字节流：两份更名声明的首/尾字节区间被单独返回，便于精确停住 */
+  function buildTraceByteStream(opts) {
+    const o = opts || {};
+    const batch = o.batch || buildTraceBatch(o);
+    const enc = (s) => Uint8Array.from(E.utf8Bytes(s));
+    const lines = [];
+    lines.push('# tensile-trace rename stream\n');
+    for (const fx of batch.fixtures) lines.push('F|' + fx.origId + '|' + fx.initialName + '|' + fx.color + '\n');
+    for (const l of renameDeclarationLines(batch.renames)) lines.push(l);
+    const chunks = lines.map((s) => ({ text: s, bytes: enc(s) }));
+    const full = new Uint8Array(chunks.reduce((s, c) => s + c.bytes.length, 0));
+    let off = 0;
+    for (const c of chunks) { full.set(c.bytes, off); c.offset = off; off += c.bytes.length; }
+    const firstRename = chunks.find((c) => c.text.startsWith('R|'));
+    const lastRename = chunks.slice().reverse().find((c) => c.text.startsWith('R|'));
+    return { batch, bytes: full, chunks, firstRename, lastRename };
+  }
+
   return {
     DURATION_MS,
     DT_MS,
@@ -175,10 +311,14 @@
     FIXTURE_SPECS,
     RENAMES,
     LOAD_CONFIG,
+    TRACE_BATCH,
     buildDemoScenario,
     buildVerifyBandScenario,
     buildDemoStore,
     generateLaneCurves,
-    buildLoadStore
+    buildLoadStore,
+    buildTraceBatch,
+    buildTraceByteStream,
+    traceFixtureSpecs
   };
 });

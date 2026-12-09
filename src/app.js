@@ -708,6 +708,351 @@
     .catch(() => { /* 未运行 npm run bench 时静默 */ });
   }
 
+  /* ==================================================================
+   * 拉伸试验 · 样品追溯卡
+   * 状态：当前试样、当前断裂点、已签发记录、整批结果。
+   * 卡片一律由 makeTraceCard(store, specimen, {fractureIndex}) 现算，
+   * 曲线取自同一不可变原号的力值带。
+   * ================================================================== */
+
+  const traceBatch = D.buildTraceBatch();
+  const traceStore = new E.ReviewStore();
+  for (const fx of traceBatch.fixtures) traceStore.addFixture(fx.origId, fx);
+  for (const r of traceBatch.records) traceStore.addRecord(r);
+  for (const rn of traceBatch.renames) traceStore.addRename(rn);
+  traceStore.finalize();
+
+  $('chip-trace').querySelector('b').textContent = String(traceBatch.specimens.length);
+
+  const traceState = {
+    specimenIndex: 0,
+    fractureIndex: null,
+    issued: new Map(), // cardId -> issue record
+    batch: null
+  };
+
+  const traceChart = new window.TraceChart($('trace-chart'), {
+    store: traceStore,
+    band: traceBatch.bands[traceBatch.specimens[0].fixtureOrigId],
+    specimen: traceBatch.specimens[0],
+    fractureIndex: 0,
+    callbacks: {
+      onPick: (idx) => {
+        const spec = traceBatch.specimens[traceState.specimenIndex];
+        if (idx < 0) return;
+        traceState.fractureIndex = idx;
+        renderTraceCard();
+      },
+      onOutOfWindow: (t) => {
+        const hint = $('trace-pick-hint');
+        hint.textContent = '✘ ' + fmtClock(t, true) + ' 不在当前试样窗口 ' +
+          fmtClock(traceBatch.specimens[traceState.specimenIndex].fromMs, false) + '–' +
+          fmtClock(traceBatch.specimens[traceState.specimenIndex].toMs, false) + ' 内，请在高亮区选取。';
+        hint.classList.add('bad');
+        setTimeout(() => { hint.classList.remove('bad'); renderTracePickHint(); }, 2200);
+      }
+    }
+  });
+
+  function renderTracePickHint() {
+    const hint = $('trace-pick-hint');
+    hint.classList.remove('bad');
+    hint.textContent = '在曲线上点选断裂点（须落在高亮的当前试样窗口内）；窗口外点击将被拒绝。';
+  }
+
+  function currentSpecimen() {
+    return traceBatch.specimens[traceState.specimenIndex];
+  }
+
+  function buildTraceSpecimenSelect() {
+    const sel = $('trace-specimen');
+    sel.innerHTML = '';
+    for (let i = 0; i < traceBatch.specimens.length; i++) {
+      const s = traceBatch.specimens[i];
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = s.specimenId + ' · ' + s.fixtureOrigId +
+        ' · ' + fmtClock(s.fromMs, false) + '–' + fmtClock(s.toMs, false);
+      sel.appendChild(opt);
+    }
+    sel.value = String(traceState.specimenIndex);
+    sel.addEventListener('change', () => {
+      traceState.specimenIndex = Number(sel.value);
+      selectTraceSpecimen({ keepFracture: false });
+    });
+  }
+
+  /** 切换试样：默认把断裂点重置到该窗口峰值，曲线换到对应原号 */
+  function selectTraceSpecimen(opts) {
+    const spec = currentSpecimen();
+    const band = traceBatch.bands[spec.fixtureOrigId];
+    const peak = E.detectFracture({ t: band.t, f: band.f, n: band.n }, spec.fromMs, spec.toMs);
+    if (!opts || opts.keepFracture !== true || traceState.fractureIndex == null) {
+      traceState.fractureIndex = peak ? peak.index : 0;
+    }
+    $('trace-specimen').value = String(traceState.specimenIndex);
+    traceChart.setContext(traceStore, band, spec, traceState.fractureIndex);
+    renderTracePickHint();
+    renderTraceCard();
+  }
+
+  function traceCardForCurrent() {
+    const spec = currentSpecimen();
+    return E.makeTraceCard(traceStore, spec, { fractureIndex: traceState.fractureIndex, toleranceN: 0.1 });
+  }
+
+  function renderTraceCard() {
+    const box = $('trace-card-view');
+    let card;
+    try {
+      card = traceCardForCurrent();
+    } catch (err) {
+      box.className = 'trace-card-view bad';
+      box.textContent = '无法建卡：' + (err && err.message ? err.message : err);
+      return;
+    }
+    const nameAt = card.fracture.labelAtFracture;
+    const segs = traceStore.aliasSegments(card.fixtureOrigId);
+    const laterRename = (traceStore.renames.get(card.fixtureOrigId) || [])
+      .filter((r) => r.at > card.fracture.tMs)
+      .sort((a, b) => a.at - b.at);
+    const issue = traceState.issued.get(card.cardId);
+    const deltaText = (card.deltaN >= 0 ? '+' : '') + card.deltaN.toFixed(2) + ' N';
+    box.className = 'trace-card-view ' + (card.withinTolerance ? 'pass' : 'fail');
+    box.innerHTML =
+      '<div class="tc-head">' +
+        '<div><span class="tc-title">样品追溯卡</span> <span class="tc-id">' + esc(card.cardId) + '</span></div>' +
+        (issue
+          ? '<span class="tc-stamp issued">已签发 · ' + esc(issue.issuer) + '</span>'
+          : '<span class="tc-stamp draft">待签发</span>') +
+      '</div>' +
+      '<div class="tc-grid">' +
+        '<span class="tc-k">试样编号</span><span class="tc-v">' + esc(card.specimenId) + '</span>' +
+        '<span class="tc-k">实物批号</span><span class="tc-v tc-strong">' + esc(card.batchNo) + '</span>' +
+        '<span class="tc-k">夹具原号</span><span class="tc-v tc-mono">' + esc(card.fixtureOrigId) + '</span>' +
+        '<span class="tc-k">断裂时夹具名称</span><span class="tc-v" style="color:' +
+          esc((traceStore.fixtures.get(card.fixtureOrigId) || {}).color || '#5b9dff') + '">' + esc(nameAt) + '</span>' +
+        '<span class="tc-k">断裂瞬间</span><span class="tc-v tc-mono">' + fmtClock(card.fracture.tMs, true) +
+          ' · 点 #' + (card.fracture.index + 1) + '</span>' +
+        '<span class="tc-k">断裂力</span><span class="tc-v tc-strong tc-mono">' + E.traceForceText(card.fracture.forceN) + '</span>' +
+        '<span class="tc-k">封签值</span><span class="tc-v tc-mono">' + E.traceForceText(card.sealedForceN) + '</span>' +
+        '<span class="tc-k">偏差 / 公差</span><span class="tc-v ' + (card.withinTolerance ? 'tc-ok' : 'tc-bad') + '">' +
+          deltaText + ' / ±' + card.toleranceN.toFixed(1) + ' N</span>' +
+        '<span class="tc-k">内容指纹</span><span class="tc-v tc-mono tc-dim">' + esc(card.digest) + '</span>' +
+        '<span class="tc-k">后续更名</span><span class="tc-v tc-dim">' +
+          (laterRename.length
+            ? laterRename.map((r) => fmtClock(r.at, false) + '→「' + esc(r.name) + '」').join('；') + '（不影响本卡）'
+            : '无') +
+          '</span>' +
+      '</div>' +
+      '<div class="tc-foot">旧卡永远打开该试样在原号 ' + esc(card.fixtureOrigId) + ' 上的断裂瞬间；' +
+        '该时刻名称为「' + esc(nameAt) + '」，共 ' + segs.length + ' 个名称时段。</div>';
+    window.__traceCard = card;
+    $('btn-issue').disabled = false;
+  }
+
+  $('btn-issue').addEventListener('click', () => {
+    const card = traceCardForCurrent();
+    const rec = E.issueTraceCard(traceStore, card, { issuer: '检验员·E2' });
+    traceState.issued.set(card.cardId, rec);
+    renderTraceCard();
+    const btn = $('btn-issue');
+    btn.textContent = rec.pass ? '✔ 已签发（可复看）' : '✘ 签发未通过';
+    setTimeout(() => { btn.textContent = '签发此卡'; }, 1800);
+  });
+
+  $('btn-trace-peak').addEventListener('click', () => {
+    const spec = currentSpecimen();
+    const band = traceBatch.bands[spec.fixtureOrigId];
+    const peak = E.detectFracture({ t: band.t, f: band.f, n: band.n }, spec.fromMs, spec.toMs);
+    if (peak) {
+      traceState.fractureIndex = peak.index;
+      traceChart.setContext(traceStore, band, spec, peak.index);
+      renderTraceCard();
+    }
+  });
+
+  $('btn-trace-rename').addEventListener('click', () => {
+    const spec = currentSpecimen();
+    const evs = (traceStore.renames.get(spec.fixtureOrigId) || []).slice().sort((a, b) => a.at - b.at);
+    if (!evs.length) {
+      $('trace-pick-hint').textContent = '该原号没有更名声明。';
+      return;
+    }
+    // 跳到当前断裂点之后最近的一次更名，并把断裂点落在该处之前（旧名时段）
+    const t = traceState.fractureIndex != null ? traceBatch.bands[spec.fixtureOrigId].t[traceState.fractureIndex] : 0;
+    const next = evs.find((r) => r.at > t) || evs[evs.length - 1];
+    const idx = traceStore.nearestIndex(spec.fixtureOrigId, next.at - 1);
+    traceState.fractureIndex = idx;
+    traceChart.setContext(traceStore, traceBatch.bands[spec.fixtureOrigId], spec, idx);
+    renderTraceCard();
+  });
+
+  $('btn-trace-batch').addEventListener('click', () => runTraceBatch(true));
+
+  function renderTraceBatch(res) {
+    traceState.batch = res;
+    const summary = $('trace-batch-summary');
+    const badge = $('trace-batch-badge');
+    badge.classList.remove('bad');
+    $('trace-card-count').textContent = String(res.cardCount);
+    if (res.pass) {
+      summary.className = 'sweep-summary pass';
+      summary.innerHTML = '✔ ' + res.cardCount + ' 张卡全部可复看：断裂力与封签值最大偏差 <b>' +
+        res.maxAbsDeltaN.toFixed(3) + ' N</b>（公差 ' + res.toleranceN + ' N），' +
+        '复看一致 ' + res.replayCount + '/' + res.cardCount + '，整批耗时 <b>' +
+        res.elapsedMs.toFixed(1) + ' ms</b>（上限 ' + res.maxMs + ' ms）。';
+    } else {
+      summary.className = 'sweep-summary fail';
+      summary.innerHTML = '✘ 整批未通过：公差内 ' + res.withinCount + '/' + res.cardCount +
+        '，可复看 ' + res.replayCount + '/' + res.cardCount + '，耗时 ' + res.elapsedMs.toFixed(1) + ' ms。';
+    }
+    badge.querySelector('b').textContent = res.withinCount + '/' + res.cardCount + ' 卡达标';
+
+    const tb = $('trace-tbody');
+    tb.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    for (const item of res.cards) {
+      const card = item.card;
+      const open = item.opened;
+      const tr = document.createElement('tr');
+      if (!card.withinTolerance || !open.replayable || !open.digestStable) tr.className = 'row-fail';
+      tr.dataset.card = card.cardId;
+      tr.innerHTML =
+        '<td>' + esc(card.specimenId) + '</td>' +
+        '<td>' + esc(card.fixtureOrigId) + '</td>' +
+        '<td>' + fmtClock(open.ok ? open.fracture.tMs : card.fracture.tMs, true) + '</td>' +
+        '<td>' + E.traceForceText(open.ok ? open.fracture.forceN : card.fracture.forceN) + '</td>' +
+        '<td>' + E.traceForceText(card.sealedForceN) + '</td>' +
+        '<td><span class="' + (card.withinTolerance ? 'ic-ok' : 'ic-bad') + '">' +
+          (card.deltaN >= 0 ? '+' : '') + card.deltaN.toFixed(3) + ' N</span></td>' +
+        '<td><span class="' + (open.replayable && open.digestStable ? 'ic-ok' : 'ic-bad') + '">' +
+          (open.replayable && open.digestStable ? '✓ 可复看' : '✘ ' + (open.reason || '不一致')) + '</span></td>' +
+        '<td><button type="button" class="btn ghost trace-open" data-specimen="' +
+          esc(card.specimenId) + '">打开</button></td>';
+      tr.querySelector('.trace-open').addEventListener('click', () => openTraceCardBySpecimen(card.specimenId));
+      frag.appendChild(tr);
+    }
+    tb.appendChild(frag);
+
+    // 页面可被外部核验的自检对象
+    window.__traceBatch = {
+      pass: res.pass,
+      cardCount: res.cardCount,
+      withinCount: res.withinCount,
+      replayCount: res.replayCount,
+      maxAbsDeltaN: res.maxAbsDeltaN,
+      toleranceN: res.toleranceN,
+      elapsedMs: res.elapsedMs,
+      maxMs: res.maxMs,
+      at: new Date().toISOString()
+    };
+
+  }
+
+  function runTraceBatch(reset) {
+    const summary = $('trace-batch-summary');
+    summary.className = 'sweep-summary';
+    summary.textContent = '正在生成 48 张可复看卡片（建卡 + 逐张复看）…';
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const res = E.buildTraceCards(traceStore, traceBatch.specimens, { toleranceN: 0.1, maxMs: 3000 });
+        renderTraceBatch(res);
+        if (reset) selectTraceSpecimen({ keepFracture: false });
+        resolve(res);
+      }, 20);
+    });
+  }
+
+  /** 从整批明细/外部“打开”某张卡：按试样编号重新建卡并跳到其断裂瞬间 */
+  function openTraceCardBySpecimen(specimenId) {
+    const i = traceBatch.specimens.findIndex((s) => s.specimenId === specimenId);
+    if (i < 0) return;
+    const item = traceState.batch && traceState.batch.cards[i];
+    const spec = traceBatch.specimens[i];
+    if (item) {
+      const opened = E.openTraceCard(traceStore, item.card);
+      if (!opened.ok) {
+        $('trace-pick-hint').textContent = '✘ 无法打开 ' + specimenId + '：' + opened.reason;
+        return;
+      }
+      traceState.specimenIndex = i;
+      traceState.fractureIndex = opened.fracture.index;
+    } else {
+      traceState.specimenIndex = i;
+      traceState.fractureIndex = null;
+    }
+    $('trace-specimen').value = String(traceState.specimenIndex);
+    traceChart.setContext(traceStore, traceBatch.bands[spec.fixtureOrigId], spec, traceState.fractureIndex);
+    renderTraceCard();
+    $('trace-card-view').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  /* ---------------- 13 份更名声明 · 字节首尾停/续自检 ---------------- */
+  function decodeFullStream(stream) {
+    const got = [];
+    const dec = E.createTraceEventDecoder({ rename: (e) => got.push(e) });
+    dec.feed(stream.bytes);
+    dec.end();
+    return { got, stats: dec.stats() };
+  }
+
+  function traceEventKey(evs) {
+    return JSON.stringify(evs);
+  }
+
+  function runByteHoldTest() {
+    const box = $('trace-byte-result');
+    box.hidden = false;
+    box.className = 'trace-byte-result';
+    box.textContent = '正在对 13 份更名声明逐份做首字节前 / 末字节后停住再继续…';
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const stream = D.buildTraceByteStream({ batch: traceBatch });
+        const ref = decodeFullStream(stream);
+        const want = traceEventKey(ref.got);
+        const points = [];
+        let fails = 0;
+        let stopped = 0;
+        // 按声明（R| 行）逐份取首字节前、末字节后两个停点
+        for (const chunk of stream.chunks) {
+          if (!chunk.text.startsWith('R|')) continue;
+          const m = chunk.text.split('|');
+          const label = m[1] + '@' + m[2] + '·' + (m.slice(3).join('|').trim());
+          const cuts = [
+            { cut: chunk.offset, where: '首字节前' },
+            { cut: chunk.offset + chunk.bytes.length, where: '末字节后' }
+          ];
+          for (const c of cuts) {
+            stopped++;
+            const got = [];
+            const dec = E.createTraceEventDecoder({ rename: (e) => got.push(e) });
+            dec.feed(stream.bytes.subarray(0, c.cut));
+            const pending = dec.pendingBytes();
+            dec.feed(stream.bytes.subarray(c.cut));
+            dec.end();
+            const ok = traceEventKey(got) === want;
+            if (!ok) fails++;
+            points.push({ label, cut: c.cut, where: c.where, pending, ok, events: got.length });
+          }
+        }
+        const pass = fails === 0 && ref.got.length === traceBatch.renames.length && stopped === 26;
+        box.className = 'trace-byte-result ' + (pass ? 'pass' : 'fail');
+        box.innerHTML =
+          '<b>' + (pass ? '✔' : '✘') + ' 13 份更名声明 · 首尾停/续</b>：在每份声明的首字节前停住、' +
+          '末字节后停住，分别恢复后解码，均与一次性连续解码逐字节一致（停点 ' + stopped +
+          ' / 声明 ' + ref.got.length + ' / 比对不一致 ' + fails + '）。' +
+          '<div class="trace-byte-mono">连续解码统计：' + ref.stats.bytes + ' 字节 / ' +
+          ref.stats.lines + ' 行 / ' + ref.stats.renames + ' 份声明；' +
+          '首份 ' + esc(String(stream.firstRename.text.trim())) + '；末份 ' +
+          esc(String(stream.lastRename.text.trim())) + '</div>';
+        window.__traceByteTest = { pass, stops: stopped, renames: ref.got.length, fails, at: new Date().toISOString() };
+        resolve(window.__traceByteTest);
+      }, 20);
+    });
+  }
+  $('btn-trace-bytes').addEventListener('click', () => runByteHoldTest());
+
   /* ---------------- 初始化 ---------------- */
   buildFixtureList();
   buildPointTable();
@@ -716,10 +1061,24 @@
   seekTo(0);
   runSweep();
 
+  buildTraceSpecimenSelect();
+  selectTraceSpecimen({ keepFracture: false });
+  runTraceBatch(false);
+
   window.__review = {
     E, D, store, scenario, state, chart,
     seekTo, selectFixture, runSweep,
     runPageBench: () => $('btn-bench').click()
+  };
+  window.__trace = {
+    E, D, store: traceStore, batch: traceBatch, state: traceState, chart: traceChart,
+    selectSpecimen: (i) => { traceState.specimenIndex = i; selectTraceSpecimen({ keepFracture: false }); },
+    pickFracture: (idx) => { traceState.fractureIndex = idx; traceChart.setContext(traceStore, traceBatch.bands[currentSpecimen().fixtureOrigId], currentSpecimen(), idx); renderTraceCard(); },
+    currentCard: () => traceCardForCurrent(),
+    openCard: openTraceCardBySpecimen,
+    runBatch: () => runTraceBatch(false),
+    runByteHoldTest,
+    get batchResult() { return traceState.batch; }
   };
   window.__reviewReady = true;
 

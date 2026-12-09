@@ -112,7 +112,7 @@
       const noise = (rnd() * 2 - 1) * noiseAmp;
       f[i] = Math.max(0, press + ripple + drift + noise);
     }
-    return { t, f };
+    return { t, f, n: slots };
   }
 
   /* ---------------- 回看存储：原号为唯一曲线键 ---------------- */
@@ -712,6 +712,408 @@
     };
   }
 
+  /* ==================================================================
+   * 拉伸试验样品追溯卡
+   *
+   * 卡片绑定 (不可变夹具原号, 不可变断裂时刻)。更名只改变该时刻之后的
+   * 显示名称，因此：
+   *   - 旧卡永远回到原试样断裂瞬间的那一笔点；
+   *   - 卡面“当时夹具名称”按 labelAt(origId, 断裂时刻) 解析，永远是断裂当时的名字；
+   *   - 夹具改名转给下一批后，后续更名不会改写旧卡的断裂点或名称。
+   * ================================================================== */
+
+  const TRACE_SCHEMA = 'tensile-trace-card/v1';
+
+  /** UTF-8 编码为字节数组（纯实现，保证 Node / 浏览器 / Worker 一致） */
+  function utf8Bytes(str) {
+    const s = String(str);
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      let c = s.charCodeAt(i);
+      if (c < 0x80) {
+        out.push(c);
+      } else if (c < 0x800) {
+        out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+      } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+        const c2 = s.charCodeAt(i + 1);
+        if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+          const cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+          out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+          i++;
+        } else {
+          out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+        }
+      } else {
+        out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+    }
+    return out;
+  }
+
+  function utf8Decode(bytes) {
+    const b = bytes;
+    let s = '';
+    let i = 0;
+    while (i < b.length) {
+      const c = b[i];
+      if (c < 0x80) {
+        s += String.fromCharCode(c);
+        i += 1;
+      } else if (c < 0xe0) {
+        s += String.fromCharCode(((c & 31) << 6) | (b[i + 1] & 63));
+        i += 2;
+      } else if (c < 0xf0) {
+        s += String.fromCharCode(((c & 15) << 12) | ((b[i + 1] & 63) << 6) | (b[i + 2] & 63));
+        i += 3;
+      } else {
+        const cp = ((c & 7) << 18) | ((b[i + 1] & 63) << 12) | ((b[i + 2] & 63) << 6) | (b[i + 3] & 63);
+        s += String.fromCodePoint(cp);
+        i += 4;
+      }
+    }
+    return s;
+  }
+
+  /** 规范 JSON：对象键递归排序，同一内容在各端得到逐字节相同的字符串 */
+  function stableStringify(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']';
+    const keys = Object.keys(v).sort();
+    return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(v[k])).join(',') + '}';
+  }
+
+  /** FNV-1a 64 位内容指纹（十六进制，跨端一致；用于卡片签发与复看比对） */
+  function digestOf(text) {
+    const bytes = utf8Bytes(text);
+    let h = 14695981039346656037n;
+    const prime = 1099511628211n;
+    const mask = (1n << 64n) - 1n;
+    for (let i = 0; i < bytes.length; i++) {
+      h ^= BigInt(bytes[i]);
+      h = (h * prime) & mask;
+    }
+    return h.toString(16).padStart(16, '0');
+  }
+
+  /** 在 [fromMs, toMs] 窗口内取力值最大的一笔点 = 断裂点（同值取最早） */
+  function detectFracture(curve, fromMs, toMs) {
+    if (!curve || !curve.n) return null;
+    let lo = lowerBound(curve.t, fromMs);
+    let hi = upperBound(curve.t, toMs);
+    if (hi > curve.n) hi = curve.n;
+    let best = -1;
+    let bestF = -Infinity;
+    for (let i = lo; i < hi; i++) {
+      if (curve.f[i] > bestF) {
+        bestF = curve.f[i];
+        best = i;
+      }
+    }
+    if (best < 0) return null;
+    return { index: best, tMs: curve.t[best], forceN: curve.f[best] };
+  }
+
+  function traceForceText(v) {
+    if (!Number.isFinite(v)) return '—';
+    return v.toFixed(1) + ' N';
+  }
+
+  /** 卡片内容（指纹覆盖的字段，不含签发记录） */
+  function traceCardEvidence(card) {
+    return {
+      schema: TRACE_SCHEMA,
+      cardId: card.cardId,
+      specimenId: card.specimenId,
+      batchNo: card.batchNo,
+      fixtureOrigId: card.fixtureOrigId,
+      window: { fromMs: card.window.fromMs, toMs: card.window.toMs },
+      fracture: {
+        index: card.fracture.index,
+        tMs: card.fracture.tMs,
+        forceN: card.fracture.forceN,
+        labelAtFracture: card.fracture.labelAtFracture
+      },
+      sealedForceN: card.sealedForceN
+    };
+  }
+
+  function traceCardDigest(card) {
+    return digestOf(stableStringify(traceCardEvidence(card)));
+  }
+
+  /**
+   * 从当前回看库生成一张样品追溯卡。
+   * @param {ReviewStore} store
+   * @param {{specimenId,batchNo,fixtureOrigId,fromMs,toMs,sealedForceN}} specimen
+   * @param {{fractureIndex?:number, toleranceN?:number}} [opts]
+   *        fractureIndex 用于检验员在曲线上手动改选断裂点；不传则取窗口内力值峰。
+   */
+  function makeTraceCard(store, specimen, opts) {
+    const o = opts || {};
+    const tol = Number.isFinite(o.toleranceN) ? o.toleranceN : 0.1;
+    const origId = String(specimen.fixtureOrigId);
+    const curve = store.curves.get(origId);
+    if (!curve || !curve.n) throw new Error('夹具原号无曲线：' + origId);
+    let fracture;
+    if (Number.isInteger(o.fractureIndex)) {
+      const idx = o.fractureIndex;
+      if (idx < 0 || idx >= curve.n) throw new RangeError('断裂点序号越界：' + idx);
+      const t = curve.t[idx];
+      if (t < specimen.fromMs || t > specimen.toMs) throw new RangeError('断裂点不在试样窗口内：' + idx);
+      fracture = { index: idx, tMs: t, forceN: curve.f[idx] };
+    } else {
+      fracture = detectFracture(curve, specimen.fromMs, specimen.toMs);
+      if (!fracture) throw new Error('试样窗口内无数据：' + specimen.specimenId);
+    }
+    const label = store.labelAt(origId, fracture.tMs);
+    const deltaN = fracture.forceN - specimen.sealedForceN;
+    const card = {
+      schema: TRACE_SCHEMA,
+      cardId: 'TC:' + specimen.specimenId + ':' + fracture.index,
+      specimenId: specimen.specimenId,
+      batchNo: specimen.batchNo,
+      fixtureOrigId: origId,
+      window: { fromMs: specimen.fromMs, toMs: specimen.toMs },
+      fracture: {
+        index: fracture.index,
+        tMs: fracture.tMs,
+        forceN: fracture.forceN,
+        labelAtFracture: label
+      },
+      sealedForceN: specimen.sealedForceN,
+      toleranceN: tol,
+      deltaN,
+      withinTolerance: Math.abs(deltaN) <= tol + 1e-9
+    };
+    card.digest = traceCardDigest(card);
+    return card;
+  }
+
+  /**
+   * 打开（复看）一张卡：按卡内的不可变原号与断裂时刻回到原试样的那一笔点，
+   * 并按该时刻解析当时名称。与当前时间轴、后续更名、当前显示名无关。
+   */
+  function openTraceCard(store, card) {
+    const origId = String(card.fixtureOrigId);
+    const curve = store.curves.get(origId);
+    if (!curve || !curve.n) {
+      return { ok: false, cardId: card.cardId, reason: 'missing-fixture-code' };
+    }
+    const i = lowerBound(curve.t, card.fracture.tMs);
+    if (i >= curve.n || curve.t[i] !== card.fracture.tMs) {
+      return { ok: false, cardId: card.cardId, reason: 'fracture-instant-missing' };
+    }
+    const tMs = curve.t[i];
+    const forceN = curve.f[i];
+    const label = store.labelAt(origId, tMs);
+    const reDigest = digestOf(stableStringify(traceCardEvidence({
+      cardId: card.cardId,
+      specimenId: card.specimenId,
+      batchNo: card.batchNo,
+      fixtureOrigId: origId,
+      window: card.window,
+      fracture: {
+        index: card.fracture.index,
+        tMs: card.fracture.tMs,
+        forceN: card.fracture.forceN,
+        labelAtFracture: card.fracture.labelAtFracture
+      },
+      sealedForceN: card.sealedForceN
+    })));
+    const deltaN = forceN - card.sealedForceN;
+    const withinTolerance = Math.abs(deltaN) <= (card.toleranceN != null ? card.toleranceN : 0.1) + 1e-9;
+    return {
+      ok: true,
+      cardId: card.cardId,
+      specimenId: card.specimenId,
+      batchNo: card.batchNo,
+      fixtureOrigId: origId,
+      window: { fromMs: card.window.fromMs, toMs: card.window.toMs },
+      fracture: {
+        index: i,
+        tMs,
+        forceN,
+        forceText: traceForceText(forceN),
+        labelAtFracture: label
+      },
+      sealedForceN: card.sealedForceN,
+      toleranceN: card.toleranceN != null ? card.toleranceN : 0.1,
+      deltaN,
+      withinTolerance,
+      pointStable: i === card.fracture.index && tMs === card.fracture.tMs,
+      forceStable: forceN === card.fracture.forceN,
+      labelStable: label === card.fracture.labelAtFracture,
+      digestStable: reDigest === card.digest,
+      replayable:
+        i === card.fracture.index && tMs === card.fracture.tMs &&
+        forceN === card.fracture.forceN && label === card.fracture.labelAtFracture
+    };
+  }
+
+  function nowMs() {
+    return (typeof performance !== 'undefined' && performance.now)
+      ? performance.now()
+      : Number(process.hrtime.bigint()) / 1e6;
+  }
+
+  /**
+   * 批量生成“可复看”的卡片：逐张建卡 + 立即用 openTraceCard 复看核验。
+   * 验收：全部断裂力与封签值之差 ≤ toleranceN（默认 0.1 N），
+   *       全部卡可复看，整批耗时 < maxMs（默认 3000 ms）。
+   */
+  function buildTraceCards(store, specimens, opts) {
+    const o = opts || {};
+    const tol = Number.isFinite(o.toleranceN) ? o.toleranceN : 0.1;
+    const maxMs = Number.isFinite(o.maxMs) ? o.maxMs : 3000;
+    const t0 = nowMs();
+    let maxAbsDeltaN = 0;
+    let withinCount = 0;
+    let replayCount = 0;
+    const cards = [];
+    for (let k = 0; k < specimens.length; k++) {
+      const card = makeTraceCard(store, specimens[k], { toleranceN: tol });
+      const opened = openTraceCard(store, card);
+      if (Math.abs(card.deltaN) > maxAbsDeltaN) maxAbsDeltaN = Math.abs(card.deltaN);
+      if (card.withinTolerance) withinCount++;
+      if (opened.ok && opened.replayable && opened.digestStable && opened.withinTolerance) replayCount++;
+      cards.push({ specimen: specimens[k], card, opened });
+    }
+    const elapsedMs = nowMs() - t0;
+    return {
+      cardCount: cards.length,
+      cards,
+      maxAbsDeltaN,
+      toleranceN: tol,
+      withinCount,
+      replayCount,
+      allWithinTolerance: withinCount === cards.length,
+      allReplayable: replayCount === cards.length,
+      elapsedMs,
+      maxMs,
+      pass: withinCount === cards.length && replayCount === cards.length && elapsedMs < maxMs
+    };
+  }
+
+  /** 规范卡片文本：同一卡片在各端取得逐字节相同的签发/复看载荷 */
+  function traceCardText(card) {
+    const delta = Number.isFinite(card.deltaN) ? card.deltaN : 0;
+    return [
+      '样品追溯卡 ' + card.cardId,
+      '试样编号: ' + card.specimenId,
+      '实物批号: ' + card.batchNo,
+      '夹具原号: ' + card.fixtureOrigId,
+      '断裂时夹具名称: ' + (card.fracture.labelAtFracture || '—'),
+      '断裂瞬间: T=' + formatClock(card.fracture.tMs, true) + ' / 点 #' + (card.fracture.index + 1),
+      '断裂力: ' + traceForceText(card.fracture.forceN),
+      '封签值: ' + traceForceText(card.sealedForceN),
+      '偏差: ' + (delta >= 0 ? '+' : '') + delta.toFixed(2) + ' N（' +
+        (card.withinTolerance ? '在 0.1 N 公差内' : '超出 0.1 N 公差') + '）',
+      '内容指纹: ' + card.digest
+    ].join('\n');
+  }
+
+  /** 签发：先复看核验，再给出可存储的签发记录（不通过则 pass=false） */
+  function issueTraceCard(store, card, opts) {
+    const o = opts || {};
+    const opened = openTraceCard(store, card);
+    const verified = !!(opened.ok && opened.replayable && opened.digestStable && opened.withinTolerance);
+    return {
+      cardId: card.cardId,
+      digest: card.digest,
+      issuer: o.issuer || '检验员',
+      issuedAt: o.issuedAt != null ? o.issuedAt : new Date().toISOString(),
+      toleranceN: card.toleranceN != null ? card.toleranceN : 0.1,
+      deltaN: opened.ok ? opened.deltaN : NaN,
+      verified,
+      pass: verified
+    };
+  }
+
+  function indexOfByte(buf, byte) {
+    for (let i = 0; i < buf.length; i++) if (buf[i] === byte) return i;
+    return -1;
+  }
+
+  /**
+   * 字节级事件流解码器：可任意时刻停住、之后用新字节继续。
+   * 协议按行（UTF-8）：
+   *   R|origId|at|name     更名声明（name 可含中文，可含 '|'）
+   *   P|origId|t|force     力值点
+   * 只有读到换行符才解析完整一行，因此一份更名声明在首字节前、末字节后、
+   * 甚至在 UTF-8 多字节字符中间停住，恢复后结果都不变。
+   */
+  function createTraceEventDecoder(handlers) {
+    const h = handlers || {};
+    let buf = new Uint8Array(0);
+    let bytesIn = 0;
+    let linesIn = 0;
+    let renameCount = 0;
+    let pointCount = 0;
+
+    function applyLine(lineBytes) {
+      let len = lineBytes.length;
+      if (len && lineBytes[len - 1] === 13) len -= 1; // 兼容 CRLF
+      if (!len) return;
+      const line = utf8Decode(lineBytes.subarray(0, len));
+      if (line.charCodeAt(0) === 35) return; // '#' 注释
+      const parts = line.split('|');
+      const op = parts[0];
+      if (op === 'R') {
+        const at = Number(parts[2]);
+        const name = parts.slice(3).join('|');
+        const ev = { origId: parts[1], at, name };
+        if (h.rename) h.rename(ev);
+        renameCount++;
+      } else if (op === 'P') {
+        const rec = { origId: parts[1], t: Number(parts[2]), f: Number(parts[3]) };
+        if (h.point) h.point(rec);
+        pointCount++;
+      } else if (op === 'F') {
+        const fx = { origId: parts[1], initialName: parts[2], color: parts[3] };
+        if (h.fixture) h.fixture(fx);
+      } else if (h.line) {
+        h.line(line);
+      }
+      linesIn++;
+    }
+
+    function drain() {
+      let idx;
+      while ((idx = indexOfByte(buf, 10)) >= 0) {
+        const lineBytes = buf.subarray(0, idx);
+        applyLine(lineBytes);
+        const rest = buf.subarray(idx + 1);
+        const next = new Uint8Array(rest.length);
+        next.set(rest);
+        buf = next;
+      }
+    }
+
+    return {
+      feed(chunk) {
+        if (!chunk || !chunk.length) return;
+        const add = chunk instanceof Uint8Array ? chunk : Uint8Array.from(chunk);
+        const merged = new Uint8Array(buf.length + add.length);
+        merged.set(buf, 0);
+        merged.set(add, buf.length);
+        buf = merged;
+        bytesIn += add.length;
+        drain();
+      },
+      /** 流结束：处理末行（若末行无换行） */
+      end() {
+        if (buf.length) {
+          applyLine(buf);
+          buf = new Uint8Array(0);
+        }
+        if (h.done) h.done({ bytes: bytesIn, lines: linesIn, renames: renameCount, points: pointCount });
+      },
+      /** 尚未构成完整一行的待处理字节数（停住时用于确认状态仍保留） */
+      pendingBytes() { return buf.length; },
+      stats() { return { bytes: bytesIn, lines: linesIn, renames: renameCount, points: pointCount }; }
+    };
+  }
+
   return {
     mulberry32,
     lowerBound,
@@ -728,6 +1130,21 @@
     shardedEquivalence,
     collectOldIntervals,
     buildLabelPaint,
-    runSeekBench
+    runSeekBench,
+    TRACE_SCHEMA,
+    utf8Bytes,
+    utf8Decode,
+    stableStringify,
+    digestOf,
+    detectFracture,
+    traceForceText,
+    traceCardEvidence,
+    traceCardDigest,
+    makeTraceCard,
+    openTraceCard,
+    buildTraceCards,
+    traceCardText,
+    issueTraceCard,
+    createTraceEventDecoder
   };
 });

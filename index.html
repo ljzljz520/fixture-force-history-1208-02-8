@@ -21,6 +21,7 @@
     <div class="status-chips">
       <span class="chip" id="chip-points">力值笔 <b>–</b></span>
       <span class="chip" id="chip-fixtures">原号 <b>–</b></span>
+      <span class="chip" id="chip-trace">追溯卡 <b>–</b></span>
       <span class="chip chip-ok" id="selftest-badge" title="切位一致性扫描结果">自检 <b>运行中…</b></span>
       <span class="chip chip-perf" id="perf-badge" title="P95 回看延迟验收线 95ms">P95 <b>–</b></span>
     </div>
@@ -72,6 +73,52 @@
         </div>
         <div class="tl-scale" id="tl-scale"></div>
         <p class="timeline-help">拖动游标可在更名前后反复核对；<b>←/→</b> 移动 0.5 s，<b>Shift+←/→</b> 移动 5 s，<b>Home/End</b> 到两端。更名刻度颜色对应夹具。</p>
+      </section>
+
+      <section class="card trace-card">
+        <div class="card-head">
+          <h2>拉伸试验 · 样品追溯卡 <span class="muted">（断裂点取自力值曲线 · 卡可签发、可复看）</span></h2>
+          <span class="chip chip-ok" id="trace-batch-badge" title="整批 48 张卡与封签值比对">批量 <b>–</b></span>
+        </div>
+        <p class="card-desc">
+          每件夹具对应一个拉伸试样位，12 件夹具 × 4 个试样 = 48 张卡。检验员在下方力值曲线上点选断裂点，
+          卡面核对<b>实物批号、断裂力、当时的夹具原号与名称</b>。卡片绑定不可变原号与断裂时刻，
+          夹具改名转给下一批后，旧卡仍打开原试样的断裂瞬间。封签值公差 0.1 N。
+        </p>
+        <div class="trace-grid">
+          <div class="trace-chart-col">
+            <div class="trace-chart-wrap">
+              <canvas id="trace-chart" aria-label="当前试样的拉伸力值曲线，可点击选取断裂点"></canvas>
+            </div>
+            <div class="trace-controls">
+              <select id="trace-specimen" class="select" aria-label="选择拉伸试样"></select>
+              <button class="btn" id="btn-trace-peak" title="取当前试样窗口内力值峰值作为断裂点">取窗口峰值</button>
+              <button class="btn" id="btn-trace-rename" title="夹具在此时刻之后会再次更名">跳到更名边界</button>
+            </div>
+            <p class="trace-pick-hint" id="trace-pick-hint">在曲线上点选断裂点（须落在高亮的当前试样窗口内）；窗口外点击将被拒绝。</p>
+          </div>
+          <div class="trace-card-col">
+            <div id="trace-card-view" class="trace-card-view"></div>
+            <div class="trace-card-actions">
+              <button class="btn primary" id="btn-issue">签发此卡</button>
+              <button class="btn" id="btn-trace-batch">重新生成整批</button>
+              <button class="btn" id="btn-trace-bytes">13 份更名声明 · 首尾停/续自检</button>
+            </div>
+            <div id="trace-byte-result" class="trace-byte-result" hidden></div>
+          </div>
+        </div>
+        <div id="trace-batch-summary" class="sweep-summary" aria-live="polite">正在生成整批卡片…</div>
+        <details class="sweep-details" id="trace-batch-details">
+          <summary>整批 48 张卡复看明细（<span id="trace-card-count">0</span> 张）</summary>
+          <div class="sweep-table-wrap">
+            <table class="sweep-table trace-table">
+              <thead>
+                <tr><th>试样编号</th><th>夹具原号</th><th>断裂瞬间</th><th>断裂力</th><th>封签值</th><th>偏差</th><th>复看</th><th></th></tr>
+              </thead>
+              <tbody id="trace-tbody"></tbody>
+            </table>
+          </div>
+        </details>
       </section>
 
       <section class="card verify-card">
@@ -138,6 +185,7 @@
   <script src="src/engine.js"></script>
   <script src="src/demo-data.js"></script>
   <script src="src/chart.js"></script>
+  <script src="src/trace-chart.js"></script>
   <script src="src/app.js"></script>
 </body>
 </html>
